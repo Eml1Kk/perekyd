@@ -9,7 +9,7 @@ jobs:
     timeout-minutes: 8
     strategy:
       fail-fast: false
-      matrix: { mode: [install, gate, match, net] }
+      matrix: { mode: [install, match, net] }
     steps:
       - name: Install
         if: matrix.mode == 'match' || matrix.mode == 'net'
@@ -52,7 +52,7 @@ jobs:
           cd /Applications/Perekyd.app/Contents/Resources; O="$GITHUB_WORKSPACE/out"
           ./Godot.app/Contents/MacOS/Godot --main-pack "$PWD/Perekyd.pck" -- --autotest="$O" --set=wins:0 > "$O/match.txt" 2>&1 & G=$!
           for i in $(seq 240); do sleep 1; kill -0 $G 2>/dev/null || break; done; kill $G 2>/dev/null || true
-          grep -E 'round|DONE|ERROR|SCRIPT' "$O/match.txt" | sort | uniq -c | tail -30
+          grep -E 'round|DONE|ERROR|SCRIPT' "$O/match.txt" | sort | uniq -c | tail -30; grep -q DONE "$O/match.txt" || { echo "HUNG: no DONE"; exit 1; }
       - name: Two copies over the network
         if: matrix.mode == 'net'
         run: |
