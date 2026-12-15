@@ -1,0 +1,60 @@
+# Перевірка Perekyd.dmg на справжньому маку. Запускається лише вручну.
+name: mac-test
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  dmg:
+    runs-on: macos-15
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix: { mode: [approved, match, net] }
+    steps:
+      - name: Install
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release download v10 --repo "$GITHUB_REPOSITORY" -p Perekyd.dmg; mkdir out
+          shasum -a 256 Perekyd.dmg; sw_vers
+          hdiutil attach Perekyd.dmg
+          ditto /Volumes/PEREKYD/Perekyd.app /Applications/Perekyd.app
+          if [ ${{ matrix.mode }} = approved ]; then
+            # as after "Open Anyway": the outer app is allowed, everything inside is still marked as downloaded
+            xattr -r -w com.apple.quarantine "0081;$(printf %x $(date +%s));Safari;" /Applications/Perekyd.app
+            xattr -d com.apple.quarantine /Applications/Perekyd.app
+            xattr -d com.apple.quarantine /Applications/Perekyd.app/Contents/MacOS/Perekyd
+          fi
+      - name: First launch by hand
+        if: matrix.mode == 'approved'
+        run: |
+          open /Applications/Perekyd.app
+          for i in $(seq 10 45); do sleep 1; screencapture -x -t jpg out/$i.jpg || true; done
+          ps axo pid,%cpu,rss,etime,command | grep -i '[p]erekyd.pck' || echo "NOT RUNNING"
+          head -60 ~/Library/Logs/Perekyd.log
+      - name: A whole match
+        if: matrix.mode == 'match'
+        run: |
+          cd /Applications/Perekyd.app/Contents/Resources; O="$GITHUB_WORKSPACE/out"
+          ./Godot.app/Contents/MacOS/Godot --main-pack "$PWD/Perekyd.pck" -- --autotest="$O" --set=wins:0 > "$O/match.txt" 2>&1 & G=$!
+          for i in $(seq 240); do sleep 1; kill -0 $G 2>/dev/null || break; done; kill $G 2>/dev/null || true
+          grep -E 'round|DONE|ERROR|SCRIPT' "$O/match.txt" | sort | uniq -c | tail -30
+      - name: Two copies over the network
+        if: matrix.mode == 'net'
+        run: |
+          cd /Applications/Perekyd.app/Contents/Resources; O="$GITHUB_WORKSPACE/out"; N="$O/mix"; mkdir -p "$N"; E=./Godot.app/Contents/MacOS/Godot
+          $E --headless --main-pack "$PWD/Perekyd.pck" -- --nethost="$N" --set=wins:0,abs:2,start:1 > "$O/host.txt" 2>&1 & A=$!
+          HOME=/tmp/second; mkdir -p $HOME
+          $E --headless --main-pack "$PWD/Perekyd.pck" -- --netjoin="$N" > "$O/client.txt" 2>&1 & B=$!
+          for i in $(seq 240); do sleep 1; kill -0 $A 2>/dev/null || kill -0 $B 2>/dev/null || break; done; kill $A $B 2>/dev/null || true
+          grep -hE ' END |SCRIPT' "$O/host.txt" "$O/client.txt" | cut -c1-300
+      - name: Crash reports
+        if: always()
+        run: |
+          pkill -9 -f 'Perekyd' || true
+          cp ~/Library/Logs/DiagnosticReports/* out/ 2>/dev/null || true
+          cp ~/Library/Logs/Perekyd.log out/ 2>/dev/null || true
+          log show --last 4m --style compact --predicate 'process == "syspolicyd" OR process == "amfid" OR process == "Godot"' 2>/dev/null | tail -400 > out/system.txt || true
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "${{ matrix.mode }}", path: out, retention-days: 3 }
