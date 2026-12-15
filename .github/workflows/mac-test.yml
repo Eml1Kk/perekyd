@@ -9,28 +9,43 @@ jobs:
     timeout-minutes: 8
     strategy:
       fail-fast: false
-      matrix: { mode: [approved, match, net] }
+      matrix: { mode: [install, gate, match, net] }
     steps:
       - name: Install
+        if: matrix.mode == 'match' || matrix.mode == 'net'
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           gh release download v10 --repo "$GITHUB_REPOSITORY" -p Perekyd.dmg; mkdir out
           shasum -a 256 Perekyd.dmg; sw_vers
           hdiutil attach Perekyd.dmg
           ditto /Volumes/PEREKYD/Perekyd.app /Applications/Perekyd.app
-          if [ ${{ matrix.mode }} = approved ]; then
-            # as after "Open Anyway": the outer app is allowed, everything inside is still marked as downloaded
-            xattr -r -w com.apple.quarantine "0081;$(printf %x $(date +%s));Safari;" /Applications/Perekyd.app
-            xattr -d com.apple.quarantine /Applications/Perekyd.app
-            xattr -d com.apple.quarantine /Applications/Perekyd.app/Contents/MacOS/Perekyd
-          fi
-      - name: First launch by hand
-        if: matrix.mode == 'approved'
+      - name: One line in Terminal, as a player does it
+        if: matrix.mode == 'install'
         run: |
-          open /Applications/Perekyd.app
-          for i in $(seq 10 45); do sleep 1; screencapture -x -t jpg out/$i.jpg || true; done
-          ps axo pid,%cpu,rss,etime,command | grep -i '[p]erekyd.pck' || echo "NOT RUNNING"
-          head -60 ~/Library/Logs/Perekyd.log
+          mkdir -p out; sw_vers
+          for n in 1 2; do   # the second time is an update over the installed game
+            curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/mac.sh" | bash 2>&1 | tr '\r' '\n' | grep -v '[#=]' ; echo "exit ${PIPESTATUS[1]}"
+            for i in $(seq 10 45); do sleep 1; screencapture -x -t jpg out/$n-$i.jpg || true; done
+            ps axo pid,%cpu,rss,etime,command | grep -i '[p]erekyd.pck' || echo "NOT RUNNING"
+            echo "marked as downloaded: $(xattr -lr /Applications/Perekyd.app | grep -c quarantine)"
+            head -60 ~/Library/Logs/Perekyd.log; ls -la /Applications | grep -i perekyd
+            [ $n = 1 ] && { curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/mac.sh" | bash || echo "refused while running: ok"; }
+            pkill -f Perekyd.pck || true; sleep 3
+          done
+          open /Applications/Perekyd.app; sleep 15; pgrep -fl Perekyd.pck || echo "SECOND OPEN NOT RUNNING"; pkill -f Perekyd.pck || true
+      - name: What macOS says about a DMG from a browser, unsigned and ad-hoc signed
+        if: matrix.mode == 'gate'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release download v10 --repo "$GITHUB_REPOSITORY" -p Perekyd.dmg; mkdir -p out; hdiutil attach Perekyd.dmg
+          for s in unsigned adhoc; do
+            rm -rf /Applications/Perekyd.app; ditto /Volumes/PEREKYD/Perekyd.app /Applications/Perekyd.app
+            [ $s = adhoc ] && { codesign --force -s - /Applications/Perekyd.app; codesign --verify --strict -vv /Applications/Perekyd.app || true; }
+            xattr -r -w com.apple.quarantine "0081;$(printf %x $(date +%s));Safari;" /Applications/Perekyd.app
+            echo "== $s"; spctl -a -vv /Applications/Perekyd.app || true; syspolicy_check distribution /Applications/Perekyd.app 2>&1 | head -20 || true
+            (open /Applications/Perekyd.app; echo "open: $?") & sleep 14; screencapture -x out/$s.png || true
+            pgrep -fl Perekyd.pck || echo "blocked"; killall CoreServicesUIAgent || true; sleep 2; pkill -f MacOS/Perekyd || true
+          done
       - name: A whole match
         if: matrix.mode == 'match'
         run: |
