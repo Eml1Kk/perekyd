@@ -1,6 +1,8 @@
 # Перевірка Perekyd.dmg на справжньому маку. Запускається лише вручну.
 name: mac-test
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs: { only: { description: "install, match or net; empty = all", required: false, default: "" } }
 permissions:
   contents: read
 jobs:
@@ -9,7 +11,7 @@ jobs:
     timeout-minutes: 8
     strategy:
       fail-fast: false
-      matrix: { mode: [install, match, net] }
+      matrix: { mode: "${{ fromJSON(inputs.only && format('[\"{0}\"]', inputs.only) || '[\"install\",\"match\",\"net\"]') }}" }
     steps:
       - name: Install
         if: matrix.mode == 'match' || matrix.mode == 'net'
@@ -56,12 +58,25 @@ jobs:
       - name: Two copies over the network
         if: matrix.mode == 'net'
         run: |
-          cd /Applications/Perekyd.app/Contents/Resources; O="$GITHUB_WORKSPACE/out"; N="$O/mix"; mkdir -p "$N"; E=./Godot.app/Contents/MacOS/Godot
+          cd /Applications/Perekyd.app/Contents/Resources; O="$GITHUB_WORKSPACE/out"; N="$O/mix"; mkdir -p "$N" /tmp/second; E=./Godot.app/Contents/MacOS/Godot
+          cat > /tmp/udp.py <<'P'
+          import socket
+          r=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); r.bind(("",24871)); r.settimeout(2)
+          s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1)
+          for a in ("255.255.255.255","127.0.0.1"):
+              try: print(a,"sent",s.sendto(b"x",(a,24871)),"got",r.recvfrom(9))
+              except OSError as e: print(a,"FAIL",e)
+          P
+          python3 /tmp/udp.py
           $E --headless --main-pack "$PWD/Perekyd.pck" -- --nethost="$N" --set=wins:0,abs:2,start:1 > "$O/host.txt" 2>&1 & A=$!
-          HOME=/tmp/second; mkdir -p $HOME
-          $E --headless --main-pack "$PWD/Perekyd.pck" -- --netjoin="$N" > "$O/client.txt" 2>&1 & B=$!
-          for i in $(seq 240); do sleep 1; kill -0 $A 2>/dev/null || kill -0 $B 2>/dev/null || break; done; kill $A $B 2>/dev/null || true
-          grep -hE ' END |SCRIPT' "$O/host.txt" "$O/client.txt" | cut -c1-300
+          HOME=/tmp/second $E --headless --main-pack "$PWD/Perekyd.pck" -- --netjoin="$N" > "$O/client.txt" 2>&1 & B=$!
+          for i in $(seq 240); do sleep 1; kill -0 $A 2>/dev/null || kill -0 $B 2>/dev/null || break
+            if [ $i = 40 ] && ! grep -q found "$O/client.txt"; then
+              echo "--- nobody found after 40 s"; ps -o pid,%cpu,time,command -p $A,$B | cut -c1-120; netstat -an | grep 2487 || echo "no ports"
+              sample $A 2 -file "$O/host_sample.txt" >/dev/null 2>&1 || true; sample $B 2 -file "$O/client_sample.txt" >/dev/null 2>&1 || true
+            fi; done; kill $A $B 2>/dev/null || true
+          cat "$O/host.txt" "$O/client.txt" | grep -vE 'S_API|^$' | cut -c1-300 | head -40
+          [ "$(cat "$O/host.txt" "$O/client.txt" | grep -c ' END ')" = 2 ] || { echo "NO SCORE"; exit 1; }
       - name: Crash reports
         if: always()
         run: |
